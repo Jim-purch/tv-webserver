@@ -483,6 +483,171 @@
             font-size: 14px;
             margin-bottom: 4px;
         }
+
+        /* ===== Lottery management ===== */
+        .l-toolbar {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+            align-items: center;
+            margin-top: 16px;
+        }
+
+        .l-row {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+            flex-wrap: wrap;
+            background: rgba(15, 15, 35, 0.6);
+            border: 1px solid rgba(255, 255, 255, 0.06);
+            border-radius: 10px;
+            padding: 10px 12px;
+            margin-bottom: 8px;
+        }
+
+        .l-row input[type="text"],
+        .l-row input[type="number"],
+        .l-row input[type="time"] {
+            background: rgba(10, 10, 26, 0.7);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            color: #e0e0e0;
+            padding: 8px 10px;
+            border-radius: 8px;
+            font-size: 13px;
+            outline: none;
+            font-family: 'Inter', sans-serif;
+            transition: border-color 0.2s;
+        }
+
+        .l-row input:focus {
+            border-color: rgba(0, 212, 255, 0.4);
+        }
+
+        .l-row .w-name {
+            width: 130px;
+        }
+
+        .l-row .w-num {
+            width: 96px;
+        }
+
+        .l-row .w-icon {
+            width: 46px;
+            text-align: center;
+        }
+
+        .l-row .w-prize-name {
+            width: 140px;
+        }
+
+        .l-row label.chk {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            font-size: 12px;
+            color: #8899aa;
+            white-space: nowrap;
+        }
+
+        .l-row .del {
+            background: transparent;
+            border: none;
+            color: #556;
+            cursor: pointer;
+            font-size: 14px;
+            padding: 4px 8px;
+            border-radius: 6px;
+            transition: all 0.2s;
+        }
+
+        .l-row .del:hover {
+            color: #ff6b6b;
+            background: rgba(255, 107, 107, 0.1);
+        }
+
+        .l-prob {
+            font-size: 12px;
+            color: #00d4ff;
+            min-width: 60px;
+            text-align: right;
+            white-space: nowrap;
+        }
+
+        .l-inline-input {
+            flex: 1;
+            min-width: 120px;
+            background: rgba(15, 15, 35, 0.6);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            color: #e0e0e0;
+            padding: 10px 14px;
+            border-radius: 10px;
+            font-size: 13px;
+            outline: none;
+        }
+
+        .l-inline-input:focus {
+            border-color: rgba(0, 212, 255, 0.4);
+        }
+
+        .l-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 13px;
+            margin-top: 12px;
+        }
+
+        .l-table th {
+            text-align: left;
+            color: #8899aa;
+            font-weight: 500;
+            padding: 8px 10px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            white-space: nowrap;
+        }
+
+        .l-table td {
+            padding: 8px 10px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+            color: #cdd6e0;
+            white-space: nowrap;
+        }
+
+        .l-table td.prize-win {
+            color: #ffd166;
+            font-weight: 600;
+        }
+
+        .l-table td.no-win {
+            color: #667;
+        }
+
+        .pill {
+            font-size: 12px;
+            padding: 4px 12px;
+            border-radius: 999px;
+            border: 1px solid;
+            white-space: nowrap;
+        }
+
+        .pill.idle {
+            color: #8899aa;
+            border-color: rgba(136, 153, 170, 0.4);
+        }
+
+        .pill.pending {
+            color: #ffaa00;
+            border-color: rgba(255, 170, 0, 0.4);
+        }
+
+        .pill.completed {
+            color: #00ff88;
+            border-color: rgba(0, 255, 136, 0.4);
+        }
+
+        .muted {
+            color: #556;
+            font-size: 12px;
+        }
     </style>
 </head>
 <body>
@@ -543,6 +708,85 @@
                 <span class="status-label stopped" id="music-status">● 已停止</span>
             </div>
             <p class="hint">点击播放后，所有展示页会同步开始播放音乐；也可以通过远程 API 或隧道触发。</p>
+        </div>
+
+        <!-- Lottery Rules Card -->
+        <div class="card">
+            <div class="card-title">🎡 抽奖触发规则</div>
+            <p class="hint" style="margin-top: 0;">成交庆祝（音乐播放）时，若<b>成交金额</b>落在档位区间、且<b>当前时间</b>在时间区间内，展示页会自动弹出大转盘抽奖。最高金额留空表示不限。</p>
+            <div id="rule-list"></div>
+            <div class="l-toolbar">
+                <button class="btn btn-primary" id="btn-add-rule">➕ 添加规则</button>
+                <button class="btn btn-success" id="btn-save-rules">💾 保存规则</button>
+            </div>
+            <div class="l-toolbar" style="margin-top: 10px;">
+                <input type="text" class="l-inline-input" id="manual-salesperson" placeholder="销售员（手动触发用）">
+                <input type="text" class="l-inline-input" id="manual-amount" placeholder="成交金额，如 52000" style="max-width:180px;">
+                <button class="btn btn-secondary" id="btn-lottery-trigger">🎯 手动触发抽奖</button>
+                <button class="btn btn-secondary" id="btn-lottery-reset">↩️ 撤销当前抽奖</button>
+                <span class="pill idle" id="lottery-status-pill">状态: 空闲</span>
+            </div>
+        </div>
+
+        <!-- Prizes Card -->
+        <div class="card">
+            <div class="card-title">🎁 奖品与概率</div>
+            <p class="hint" style="margin-top: 0;">实际概率 = 权重 ÷ 总权重（仅统计已启用且权重&gt;0 的奖品）。权重 0 或停用则不参与抽奖；库存 -1 表示不限；勾选「谢谢参与」的奖品不占库存、不计入中奖统计。</p>
+            <div id="prize-list"></div>
+            <div class="l-toolbar">
+                <button class="btn btn-primary" id="btn-add-prize">➕ 添加奖品</button>
+                <button class="btn btn-success" id="btn-save-prizes">💾 保存奖品</button>
+                <span class="muted" id="prize-total-info"></span>
+            </div>
+        </div>
+
+        <!-- Lottery Settings Card -->
+        <div class="card">
+            <div class="card-title">⚙️ 抽奖页面设置</div>
+            <div class="settings-grid">
+                <div class="setting-item">
+                    <label for="lot-spin">转盘旋转时长 (秒)</label>
+                    <input type="number" id="lot-spin" min="1" max="30" value="6">
+                </div>
+                <div class="setting-item">
+                    <label for="lot-delay">庆祝后弹出延迟 (秒)</label>
+                    <input type="number" id="lot-delay" min="1" max="300" value="8">
+                </div>
+                <div class="setting-item">
+                    <label for="lot-result">中奖结果展示时长 (秒)</label>
+                    <input type="number" id="lot-result" min="1" max="120" value="8">
+                </div>
+            </div>
+            <div class="l-toolbar">
+                <button class="btn btn-success" id="btn-save-lottery-settings">💾 保存设置</button>
+                <span class="muted">弹出延迟建议 ≤ 55 秒（庆祝页默认 60 秒后自动收起）。</span>
+            </div>
+        </div>
+
+        <!-- Lottery Records Card -->
+        <div class="card">
+            <div class="card-title">📜 抽奖记录</div>
+            <div class="l-toolbar" style="margin-top: 0;">
+                <button class="btn btn-secondary" id="btn-refresh-records">🔄 刷新</button>
+                <button class="btn btn-secondary" id="btn-export-records">⬇️ 导出 CSV</button>
+                <span class="muted" id="records-stats"></span>
+            </div>
+            <div style="overflow-x:auto;">
+                <table class="l-table">
+                    <thead>
+                        <tr>
+                            <th>#</th>
+                            <th>时间</th>
+                            <th>销售员</th>
+                            <th>成交金额</th>
+                            <th>触发规则</th>
+                            <th>奖品</th>
+                            <th>结果</th>
+                        </tr>
+                    </thead>
+                    <tbody id="records-body"></tbody>
+                </table>
+            </div>
         </div>
 
         <!-- frpc Tunnel Card -->
@@ -1009,16 +1253,306 @@
                 }
             });
 
+            // --- 抽奖系统管理 ---
+            const ruleList = document.getElementById('rule-list');
+            const prizeList = document.getElementById('prize-list');
+            const lotteryStatusPill = document.getElementById('lottery-status-pill');
+            let lotteryRecords = [];
+            let prevLotteryStatus = '';
+
+            function renderRules(rules) {
+                ruleList.innerHTML = '';
+                rules.forEach((r) => {
+                    const div = document.createElement('div');
+                    div.className = 'l-row';
+                    div.innerHTML = `
+                        <input type="text" class="w-name" placeholder="规则名称" value="${escapeHtml(String(r.name || ''))}" spellcheck="false">
+                        <label class="chk">金额
+                            <input type="number" class="w-num r-min" min="0" step="any" placeholder="0" value="${r.amount_min ?? 0}">
+                            ~
+                            <input type="number" class="w-num r-max" min="0" step="any" placeholder="不限" value="${r.amount_max ?? ''}">
+                        </label>
+                        <label class="chk">时间
+                            <input type="time" class="r-start" value="${escapeHtml(r.time_start || '00:00')}">
+                            ~
+                            <input type="time" class="r-end" value="${escapeHtml(r.time_end || '23:59')}">
+                        </label>
+                        <label class="chk"><input type="checkbox" class="r-enabled" ${r.enabled ? 'checked' : ''}> 启用</label>
+                        <button class="del" title="删除">✕</button>
+                    `;
+                    div.querySelector('.del').addEventListener('click', () => div.remove());
+                    ruleList.appendChild(div);
+                });
+            }
+
+            function collectRules() {
+                return Array.from(ruleList.querySelectorAll('.l-row')).map((row) => ({
+                    name: row.querySelector('.w-name').value.trim(),
+                    amount_min: parseFloat(row.querySelector('.r-min').value) || 0,
+                    amount_max: row.querySelector('.r-max').value === '' ? null : parseFloat(row.querySelector('.r-max').value),
+                    time_start: row.querySelector('.r-start').value || '00:00',
+                    time_end: row.querySelector('.r-end').value || '23:59',
+                    enabled: row.querySelector('.r-enabled').checked,
+                }));
+            }
+
+            function renderPrizes(prizes) {
+                prizeList.innerHTML = '';
+                prizes.forEach((p) => {
+                    const div = document.createElement('div');
+                    div.className = 'l-row';
+                    div.innerHTML = `
+                        <input type="text" class="w-icon" placeholder="🎁" value="${escapeHtml(String(p.icon || '🎁'))}" maxlength="4">
+                        <input type="text" class="w-prize-name" placeholder="奖品名称" value="${escapeHtml(String(p.name || ''))}" spellcheck="false">
+                        <label class="chk">权重 <input type="number" class="w-num p-weight" min="0" step="any" value="${p.weight ?? 1}"></label>
+                        <label class="chk">库存 <input type="number" class="w-num p-stock" min="-1" step="1" value="${p.stock ?? -1}" title="-1 表示不限"></label>
+                        <label class="chk"><input type="checkbox" class="p-thanks" ${p.is_thanks ? 'checked' : ''}> 谢谢参与</label>
+                        <label class="chk"><input type="checkbox" class="p-enabled" ${p.enabled ? 'checked' : ''}> 启用</label>
+                        <span class="l-prob">--</span>
+                        <button class="del" title="删除">✕</button>
+                    `;
+                    div.querySelector('.del').addEventListener('click', () => {
+                        div.remove();
+                        updateProbabilities();
+                    });
+                    div.querySelector('.p-weight').addEventListener('input', updateProbabilities);
+                    div.querySelector('.p-enabled').addEventListener('change', updateProbabilities);
+                    prizeList.appendChild(div);
+                });
+                updateProbabilities();
+            }
+
+            function collectPrizes() {
+                return Array.from(prizeList.querySelectorAll('.l-row')).map((row) => ({
+                    icon: row.querySelector('.w-icon').value.trim() || '🎁',
+                    name: row.querySelector('.w-prize-name').value.trim(),
+                    weight: parseFloat(row.querySelector('.p-weight').value),
+                    stock: parseInt(row.querySelector('.p-stock').value, 10),
+                    is_thanks: row.querySelector('.p-thanks').checked,
+                    enabled: row.querySelector('.p-enabled').checked,
+                }));
+            }
+
+            function updateProbabilities() {
+                const rows = Array.from(prizeList.querySelectorAll('.l-row'));
+                const weights = rows.map((row) =>
+                    row.querySelector('.p-enabled').checked ? (parseFloat(row.querySelector('.p-weight').value) || 0) : 0
+                );
+                const total = weights.reduce((a, b) => a + b, 0);
+                rows.forEach((row, i) => {
+                    const pct = total > 0 ? (weights[i] / total) * 100 : 0;
+                    row.querySelector('.l-prob').textContent = pct.toFixed(1) + '%';
+                });
+                const totalInfo = document.getElementById('prize-total-info');
+                if (total > 0) {
+                    totalInfo.textContent = `总权重 ${+total.toFixed(2)}（已启用奖品）`;
+                } else {
+                    totalInfo.textContent = '⚠️ 没有启用且权重>0 的奖品，抽奖将无法触发';
+                }
+            }
+
+            async function loadLotteryConfig() {
+                try {
+                    const resp = await fetch('/api/lottery/config');
+                    const data = await resp.json();
+                    renderRules(data.rules || []);
+                    renderPrizes(data.prizes || []);
+                    const s = data.settings || {};
+                    document.getElementById('lot-spin').value = s.spin_duration ?? 6;
+                    document.getElementById('lot-delay').value = s.show_delay ?? 8;
+                    document.getElementById('lot-result').value = s.result_display ?? 8;
+                } catch (e) {
+                    showToast('加载抽奖配置失败: ' + e.message, 'error');
+                }
+            }
+
+            async function postLottery(action, body) {
+                const resp = await fetch('/api/lottery/' + action, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body || {}),
+                });
+                let result = null;
+                try {
+                    result = await resp.json();
+                } catch (parseErr) {
+                    throw new Error('HTTP ' + resp.status + '（服务端可能是旧版本，请重启 server.py）');
+                }
+                if (result && result.status !== 'ok') {
+                    throw new Error(result.message || ('HTTP ' + resp.status));
+                }
+                return result;
+            }
+
+            document.getElementById('btn-add-rule').addEventListener('click', () => {
+                renderRules(collectRules().concat([{
+                    name: '', amount_min: 0, amount_max: null,
+                    time_start: '00:00', time_end: '23:59', enabled: true,
+                }]));
+            });
+
+            document.getElementById('btn-save-rules').addEventListener('click', async () => {
+                try {
+                    const result = await postLottery('rules', { rules: collectRules() });
+                    showToast('✅ ' + result.message, 'success');
+                } catch (e) {
+                    showToast('保存规则失败: ' + e.message, 'error');
+                }
+            });
+
+            document.getElementById('btn-add-prize').addEventListener('click', () => {
+                renderPrizes(collectPrizes().concat([{
+                    icon: '🎁', name: '', weight: 1, stock: -1, is_thanks: false, enabled: true,
+                }]));
+            });
+
+            document.getElementById('btn-save-prizes').addEventListener('click', async () => {
+                try {
+                    const result = await postLottery('prizes', { prizes: collectPrizes() });
+                    showToast('✅ ' + result.message, 'success');
+                } catch (e) {
+                    showToast('保存奖品失败: ' + e.message, 'error');
+                }
+            });
+
+            document.getElementById('btn-save-lottery-settings').addEventListener('click', async () => {
+                try {
+                    const result = await postLottery('settings', {
+                        settings: {
+                            spin_duration: parseInt(document.getElementById('lot-spin').value, 10),
+                            show_delay: parseInt(document.getElementById('lot-delay').value, 10),
+                            result_display: parseInt(document.getElementById('lot-result').value, 10),
+                        }
+                    });
+                    showToast('✅ ' + result.message, 'success');
+                } catch (e) {
+                    showToast('保存设置失败: ' + e.message, 'error');
+                }
+            });
+
+            document.getElementById('btn-lottery-trigger').addEventListener('click', async () => {
+                const salesperson = document.getElementById('manual-salesperson').value.trim();
+                const amount = document.getElementById('manual-amount').value.trim();
+                if (!amount) {
+                    showToast('请输入成交金额（用于匹配抽奖规则）', 'error');
+                    return;
+                }
+                try {
+                    const result = await postLottery('trigger', { salesperson, amount });
+                    showToast('🎯 ' + result.message, 'success');
+                } catch (e) {
+                    showToast('触发失败: ' + e.message, 'error');
+                }
+            });
+
+            document.getElementById('btn-lottery-reset').addEventListener('click', async () => {
+                try {
+                    await postLottery('close', {});
+                    showToast('↩️ 已撤销当前抽奖', 'success');
+                } catch (e) {
+                    showToast('撤销失败: ' + e.message, 'error');
+                }
+            });
+
+            function fmtAmount(n) {
+                const num = Number(n);
+                if (!isFinite(num)) return n;
+                return '¥' + num.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+            }
+
+            async function loadRecords() {
+                try {
+                    const resp = await fetch('/api/lottery/records?limit=200');
+                    const data = await resp.json();
+                    lotteryRecords = data.records || [];
+                    const stats = data.stats || { total: 0, wins: 0 };
+                    document.getElementById('records-stats').textContent =
+                        `共 ${stats.total} 次抽奖 · 中奖 ${stats.wins} 次`;
+                    const body = document.getElementById('records-body');
+                    body.innerHTML = '';
+                    if (lotteryRecords.length === 0) {
+                        body.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#445;padding:24px;">暂无抽奖记录</td></tr>';
+                        return;
+                    }
+                    lotteryRecords.forEach((r) => {
+                        const tr = document.createElement('tr');
+                        const prizeCell = r.is_win
+                            ? `<td class="prize-win">${escapeHtml((r.prize_icon || '') + ' ' + r.prize_name)}</td><td class="prize-win">中奖</td>`
+                            : `<td class="no-win">${escapeHtml((r.prize_icon || '') + ' ' + r.prize_name)}</td><td class="no-win">未中</td>`;
+                        tr.innerHTML = `
+                            <td>${r.id}</td>
+                            <td>${escapeHtml(r.drawn_at || '')}</td>
+                            <td>${escapeHtml(r.salesperson || '—')}</td>
+                            <td>${escapeHtml(fmtAmount(r.amount))}</td>
+                            <td>${escapeHtml(r.rule_name || '—')}</td>
+                            ${prizeCell}
+                        `;
+                        body.appendChild(tr);
+                    });
+                } catch (e) {
+                    showToast('加载抽奖记录失败: ' + e.message, 'error');
+                }
+            }
+
+            document.getElementById('btn-refresh-records').addEventListener('click', loadRecords);
+
+            document.getElementById('btn-export-records').addEventListener('click', () => {
+                if (lotteryRecords.length === 0) {
+                    showToast('暂无记录可导出', 'error');
+                    return;
+                }
+                const csvEscape = (v) => {
+                    const s = String(v == null ? '' : v);
+                    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+                };
+                const lines = ['ID,时间,销售员,成交金额,触发规则,奖品,是否中奖'];
+                lotteryRecords.forEach((r) => {
+                    lines.push([r.id, r.drawn_at, r.salesperson, r.amount, r.rule_name,
+                        (r.prize_icon || '') + ' ' + r.prize_name, r.is_win ? '是' : '否'].map(csvEscape).join(','));
+                });
+                const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(blob);
+                a.download = 'lottery_records.csv';
+                a.click();
+                URL.revokeObjectURL(a.href);
+            });
+
+            // Sync the live lottery status pill; refresh records after a draw closes
+            async function pollLotteryStatus() {
+                try {
+                    const resp = await fetch('/api/lottery/state');
+                    const data = await resp.json();
+                    const status = data.status || 'idle';
+                    if (status === prevLotteryStatus) return;
+                    const wasCompleted = prevLotteryStatus === 'completed';
+                    prevLotteryStatus = status;
+                    const labels = { idle: '空闲', pending: '待抽奖', completed: '已出结果' };
+                    lotteryStatusPill.textContent = '状态: ' + (labels[status] || status);
+                    lotteryStatusPill.className = 'pill ' + status;
+                    if (wasCompleted && status === 'idle') {
+                        loadRecords(); // a draw just finished, refresh the table
+                    }
+                } catch (e) {
+                    // ignore polling errors
+                }
+            }
+
             // Init
             loadConfig();
+            loadLotteryConfig();
+            loadRecords();
             pollMusicStatus();
             pollFrpcStatus();
+            pollLotteryStatus();
             // Poll for config changes from other clients every 2 seconds
             setInterval(pollConfigVersion, 2000);
             // Poll music state so the label reflects remote API / display-page changes
             setInterval(pollMusicStatus, 2000);
             // Poll frpc tunnel state
             setInterval(pollFrpcStatus, 2000);
+            // Poll live lottery status
+            setInterval(pollLotteryStatus, 2000);
         })();
     </script>
 </body>

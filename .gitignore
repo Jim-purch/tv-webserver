@@ -1,4 +1,9 @@
 config.json
 *.mp3
 frpc*
-
+!frpc.toml.example
+lottery.db
+lottery.db-*
+__pycache__/
+*.pyc
+.DS_Store

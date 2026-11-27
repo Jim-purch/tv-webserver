@@ -20,7 +20,7 @@ Content-Type: application/json
 启动 frpc 后，外部可通过云服务器访问：
 
 ```
-POST http://124.222.43.107:39988/api/remote/music
+POST http://<your-frp-host>:<remote-port>/api/remote/music
 ```
 
 ---
@@ -30,7 +30,7 @@ POST http://124.222.43.107:39988/api/remote/music
 使用 config.json 中已配置的音乐链接，并展示成交祝贺页面：
 
 ```bash
-curl -X POST http://124.222.43.107:39988/api/remote/music \
+curl -X POST http://<your-frp-host>:<remote-port>/api/remote/music \
   -H "Content-Type: application/json" \
   -d '{
     "action": "play",
@@ -56,7 +56,7 @@ curl -X POST http://124.222.43.107:39988/api/remote/music \
 指定音乐链接播放（会覆盖 config 中的 music_url）：
 
 ```bash
-curl -X POST http://124.222.43.107:39988/api/remote/music \
+curl -X POST http://<your-frp-host>:<remote-port>/api/remote/music \
   -H "Content-Type: application/json" \
   -d '{
     "action": "play",
@@ -74,7 +74,7 @@ curl -X POST http://124.222.43.107:39988/api/remote/music \
   "status": "ok",
   "action": "play",
   "message": "音乐播放指令已发送",
-  "music_url": "https://image.toomotoo.online/public/congratulations.mp3",
+  "music_url": "https://example.com/audio/congratulations.mp3",
   "cache_url": "/cache/music_abc123.mp3",
   "celebration": {
     "salesperson": "张三",
@@ -111,7 +111,7 @@ curl -X POST http://124.222.43.107:39988/api/remote/music \
 停止音乐播放并关闭祝贺页面，恢复正常网页轮播：
 
 ```bash
-curl -X POST http://124.222.43.107:39988/api/remote/music \
+curl -X POST http://<your-frp-host>:<remote-port>/api/remote/music \
   -H "Content-Type: application/json" \
   -d '{"action": "stop"}'
 ```
@@ -133,7 +133,7 @@ curl -X POST http://124.222.43.107:39988/api/remote/music \
 ### 无效的 action (400)
 
 ```bash
-curl -X POST http://124.222.43.107:39988/api/remote/music \
+curl -X POST http://<your-frp-host>:<remote-port>/api/remote/music \
   -H "Content-Type: application/json" \
   -d '{"action": "pause"}'
 ```
@@ -148,7 +148,7 @@ curl -X POST http://124.222.43.107:39988/api/remote/music \
 ### 无效的 JSON (400)
 
 ```bash
-curl -X POST http://124.222.43.107:39988/api/remote/music \
+curl -X POST http://<your-frp-host>:<remote-port>/api/remote/music \
   -H "Content-Type: application/json" \
   -d 'not json'
 ```
@@ -168,7 +168,7 @@ curl -X POST http://124.222.43.107:39988/api/remote/music \
 
 ```http
 POST /api/remote/music HTTP/1.1
-Host: 124.222.43.107:39988
+Host: <your-frp-host>:<remote-port>
 Content-Type: application/json
 
 {"action": "play", "salesperson": "张三", "amount": "128000", "deal_time": "2026-06-30 14:30:00"}
@@ -178,7 +178,7 @@ Content-Type: application/json
 
 ```http
 POST /api/remote/music HTTP/1.1
-Host: 124.222.43.107:39988
+Host: <your-frp-host>:<remote-port>
 Content-Type: application/json
 Content-Length: 18
 
@@ -189,7 +189,7 @@ Content-Length: 18
 
 ```http
 POST /api/remote/music HTTP/1.1
-Host: 124.222.43.107:39988
+Host: <your-frp-host>:<remote-port>
 Content-Type: application/json
 
 {"action": "play", "music_url": "https://example.com/music.mp3", "salesperson": "王五", "amount": "88000", "deal_time": "2026-06-30 16:00:00"}
@@ -253,7 +253,66 @@ curl http://localhost:8788/api/frpc_status
 ```
 
 ```json
-{"running": false, "tunnel_url": "http://124.222.43.107:39988"}
+{"running": false, "tunnel_url": "http://<your-frp-host>:<remote-port>"}
 ```
 
 > 服务器进程退出（Ctrl+C / SIGTERM）时会自动结束由它启动的 frpc 隧道。
+
+---
+
+## 🎡 抽奖系统（SQLite + 大转盘）
+
+抽奖数据保存在服务器目录下的 `lottery.db`（SQLite），全部通过 `/admin` 管理面板配置，也可用 API 操作。
+
+### 自动触发流程
+
+外部系统 `POST /api/remote/music`（`action: play`）携带 `amount` 时，服务器会检查抽奖规则：
+
+1. **金额档位**：成交金额落在某条规则的 `amount_min ~ amount_max` 区间（最高金额留空 = 不限）；
+2. **时间区间**：当前时间在该规则的 `time_start ~ time_end` 内（支持跨天，如 `20:00 ~ 02:00`）。
+
+两个条件都满足时进入待抽奖状态，所有展示页在庆祝页面展示数秒后自动弹出**大转盘抽奖页**；点击"开始抽奖"后由**服务器按权重抽取**并落盘记录，关闭结果后自动停止音乐、恢复轮播。提前停止音乐会自动取消尚未抽奖的待抽奖状态。
+
+### 抽奖相关端点
+
+| 方法 | 端点 | 说明 |
+|------|------|------|
+| GET | `/api/lottery/state` | 展示页轮询：状态/触发信息/可抽奖品/设置 |
+| GET | `/api/lottery/config` | 管理页读取：规则 + 奖品 + 设置 |
+| GET | `/api/lottery/records?limit=200` | 抽奖记录（倒序）+ 统计 |
+| POST | `/api/lottery/rules` | 整体保存规则列表 `{"rules":[...]}` |
+| POST | `/api/lottery/prizes` | 整体保存奖品列表 `{"prizes":[...]}` |
+| POST | `/api/lottery/settings` | 保存设置（旋转时长/弹出延迟/结果展示时长） |
+| POST | `/api/lottery/draw` | 抽奖（服务器按权重抽取并入库） |
+| POST | `/api/lottery/close` | 结束/撤销当前抽奖 |
+| POST | `/api/lottery/trigger` | 手动触发一次抽奖（测试用） |
+
+### 示例
+
+```bash
+# 播放庆祝音乐并携带金额（命中规则时响应里 lottery_triggered=true）
+curl -X POST http://localhost:8788/api/remote/music \
+  -H "Content-Type: application/json" \
+  -d '{"action":"play","salesperson":"张三","amount":"52000"}'
+
+# 手动触发一次抽奖（同样走金额/时间规则匹配）
+curl -X POST http://localhost:8788/api/lottery/trigger \
+  -H "Content-Type: application/json" \
+  -d '{"salesperson":"测试员","amount":"52000"}'
+
+# 抽奖（展示页转盘自动调用；返回中奖结果）
+curl -X POST http://localhost:8788/api/lottery/draw
+
+# 查看记录
+curl "http://localhost:8788/api/lottery/records?limit=20"
+```
+
+### 数据表（lottery.db）
+
+- `lottery_rules`：触发规则（名称、金额区间、时间区间、启用）
+- `lottery_prizes`：奖品（名称、图标、权重、库存、是否"谢谢参与"、启用）
+- `lottery_draws`：抽奖记录（触发规则、销售员、金额、奖品、是否中奖、时间）
+- `lottery_settings`：转盘设置（`spin_duration` / `show_delay` / `result_display`）
+
+> 概率说明：实际概率 = 奖品权重 ÷ 所有已启用且权重>0 奖品的总权重；库存 -1 表示不限，库存扣完自动退出奖池；"谢谢参与"不占库存。
+

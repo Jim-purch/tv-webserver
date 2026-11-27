@@ -8,14 +8,17 @@ import hashlib
 import re
 import json
 import os
+import random
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 from socketserver import ThreadingMixIn
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
 from urllib.request import urlopen, Request
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -96,6 +99,421 @@ def get_force_state():
     """Get the latest forced page (url, version)."""
     with _force_lock:
         return _forced_url, _force_version
+
+
+# --- Lottery system (SQLite-backed wheel draws) ---
+LOTTERY_DB = os.path.join(BASE_DIR, "lottery.db")
+
+DEFAULT_LOTTERY_SETTINGS = {
+    "spin_duration": "6",    # 转盘旋转时长 (秒)
+    "result_display": "8",   # 中奖结果展示时长 (秒)
+    "show_delay": "8",       # 庆祝页面弹出后延迟多少秒出现转盘
+}
+
+_lottery_db_lock = threading.Lock()
+_lottery_conn = None
+
+# Runtime lottery state (thread-safe, version counter like the music state)
+_lottery_lock = threading.Lock()
+_lottery_status = "idle"  # "idle" | "pending" | "completed"
+_lottery_trigger = {}  # {"rule_id", "rule_name", "amount", "amount_display", "salesperson", "triggered_at"}
+_lottery_result = None  # {"draw_id", "prize": {...}, "drawn_at"}
+_lottery_version = 0
+
+
+def _lottery_db():
+    """Get (or lazily create) the shared SQLite connection."""
+    global _lottery_conn
+    if _lottery_conn is None:
+        _lottery_conn = sqlite3.connect(LOTTERY_DB, check_same_thread=False)
+        _lottery_conn.row_factory = sqlite3.Row
+        _lottery_conn.execute("PRAGMA journal_mode=WAL")
+    return _lottery_conn
+
+
+def init_lottery_db():
+    """Create lottery tables and seed defaults on first run."""
+    with _lottery_db_lock:
+        conn = _lottery_db()
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS lottery_settings (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS lottery_rules (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                name       TEXT    NOT NULL DEFAULT '',
+                amount_min REAL    NOT NULL DEFAULT 0,
+                amount_max REAL,
+                time_start TEXT    NOT NULL DEFAULT '00:00',
+                time_end   TEXT    NOT NULL DEFAULT '23:59',
+                enabled    INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE TABLE IF NOT EXISTS lottery_prizes (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                name       TEXT    NOT NULL DEFAULT '',
+                icon       TEXT    NOT NULL DEFAULT '🎁',
+                weight     REAL    NOT NULL DEFAULT 1,
+                stock      INTEGER NOT NULL DEFAULT -1,
+                is_thanks  INTEGER NOT NULL DEFAULT 0,
+                enabled    INTEGER NOT NULL DEFAULT 1,
+                sort_order INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS lottery_draws (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                rule_id     INTEGER,
+                rule_name   TEXT    NOT NULL DEFAULT '',
+                salesperson TEXT    NOT NULL DEFAULT '',
+                amount      REAL    NOT NULL DEFAULT 0,
+                prize_id    INTEGER,
+                prize_name  TEXT    NOT NULL DEFAULT '',
+                prize_icon  TEXT    NOT NULL DEFAULT '',
+                is_win      INTEGER NOT NULL DEFAULT 1,
+                drawn_at    TEXT    NOT NULL
+            );
+            """
+        )
+        if conn.execute("SELECT COUNT(*) FROM lottery_settings").fetchone()[0] == 0:
+            conn.executemany(
+                "INSERT INTO lottery_settings (key, value) VALUES (?, ?)",
+                list(DEFAULT_LOTTERY_SETTINGS.items()),
+            )
+        if conn.execute("SELECT COUNT(*) FROM lottery_rules").fetchone()[0] == 0:
+            conn.execute(
+                "INSERT INTO lottery_rules (name, amount_min, amount_max, time_start, time_end, enabled) "
+                "VALUES ('成交大抽奖', 10000, NULL, '00:00', '23:59', 1)"
+            )
+        if conn.execute("SELECT COUNT(*) FROM lottery_prizes").fetchone()[0] == 0:
+            conn.executemany(
+                "INSERT INTO lottery_prizes (name, icon, weight, stock, is_thanks, enabled, sort_order) "
+                "VALUES (?, ?, ?, ?, ?, 1, ?)",
+                [
+                    ("一等奖", "🏆", 1, 1, 0, 0),
+                    ("二等奖", "🥈", 3, 2, 0, 1),
+                    ("三等奖", "🧸", 6, 5, 0, 2),
+                    ("幸运奖", "🧧", 15, -1, 0, 3),
+                    ("谢谢参与", "💐", 75, -1, 1, 4),
+                ],
+            )
+        conn.commit()
+
+
+def _parse_hhmm(value, field):
+    value = (value or "").strip()
+    if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value):
+        raise ValueError(f"{field} 格式必须为 HH:MM")
+    return value
+
+
+def get_lottery_settings():
+    """Read lottery settings merged over defaults, coerced to positive ints."""
+    with _lottery_db_lock:
+        rows = _lottery_db().execute("SELECT key, value FROM lottery_settings").fetchall()
+    merged = dict(DEFAULT_LOTTERY_SETTINGS)
+    for row in rows:
+        if row["key"] in merged:
+            merged[row["key"]] = row["value"]
+    result = {}
+    for key, value in merged.items():
+        try:
+            result[key] = max(1, int(float(value)))
+        except (TypeError, ValueError):
+            result[key] = int(DEFAULT_LOTTERY_SETTINGS[key])
+    return result
+
+
+def save_lottery_settings(settings):
+    with _lottery_db_lock:
+        conn = _lottery_db()
+        for key in DEFAULT_LOTTERY_SETTINGS:
+            if key not in settings or settings[key] is None:
+                continue
+            try:
+                value = str(max(1, int(float(settings[key]))))
+            except (TypeError, ValueError):
+                return False, f"设置 {key} 必须是数字"
+            conn.execute(
+                "INSERT INTO lottery_settings (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+        conn.commit()
+    return True, "抽奖设置已保存"
+
+
+def get_lottery_rules(only_enabled=False):
+    sql = "SELECT * FROM lottery_rules"
+    if only_enabled:
+        sql += " WHERE enabled = 1"
+    sql += " ORDER BY id"
+    with _lottery_db_lock:
+        rows = _lottery_db().execute(sql).fetchall()
+    return [dict(row) for row in rows]
+
+
+def save_lottery_rules(rules):
+    """Replace all rules with the given list (validated)."""
+    cleaned = []
+    for i, rule in enumerate(rules):
+        name = str(rule.get("name", "")).strip() or f"规则{i + 1}"
+        try:
+            amount_min = float(rule.get("amount_min") or 0)
+        except (TypeError, ValueError):
+            return False, f"规则「{name}」的最低金额必须是数字"
+        raw_max = rule.get("amount_max")
+        amount_max = None
+        if raw_max is not None and str(raw_max).strip() != "":
+            try:
+                amount_max = float(raw_max)
+            except (TypeError, ValueError):
+                return False, f"规则「{name}」的最高金额必须是数字"
+        if amount_max is not None and amount_max < amount_min:
+            return False, f"规则「{name}」的最高金额不能低于最低金额"
+        try:
+            time_start = _parse_hhmm(rule.get("time_start"), f"规则「{name}」开始时间")
+            time_end = _parse_hhmm(rule.get("time_end"), f"规则「{name}」结束时间")
+        except ValueError as e:
+            return False, str(e)
+        cleaned.append(
+            (name, amount_min, amount_max, time_start, time_end, 1 if rule.get("enabled") else 0)
+        )
+    with _lottery_db_lock:
+        conn = _lottery_db()
+        conn.execute("DELETE FROM lottery_rules")
+        conn.executemany(
+            "INSERT INTO lottery_rules (name, amount_min, amount_max, time_start, time_end, enabled) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            cleaned,
+        )
+        conn.commit()
+    return True, f"已保存 {len(cleaned)} 条抽奖规则"
+
+
+def get_lottery_prizes(only_enabled=False):
+    sql = "SELECT * FROM lottery_prizes"
+    if only_enabled:
+        sql += " WHERE enabled = 1"
+    sql += " ORDER BY sort_order, id"
+    with _lottery_db_lock:
+        rows = _lottery_db().execute(sql).fetchall()
+    return [dict(row) for row in rows]
+
+
+def save_lottery_prizes(prizes):
+    """Replace all prizes with the given list (validated)."""
+    cleaned = []
+    for i, prize in enumerate(prizes):
+        name = str(prize.get("name", "")).strip()
+        if not name:
+            return False, f"第 {i + 1} 个奖品缺少名称"
+        icon = str(prize.get("icon", "")).strip() or "🎁"
+        raw_weight = prize.get("weight")
+        try:
+            weight = float(1 if raw_weight is None or str(raw_weight).strip() == "" else raw_weight)
+        except (TypeError, ValueError):
+            return False, f"奖品「{name}」的权重必须是数字"
+        if weight < 0:
+            return False, f"奖品「{name}」的权重不能为负"
+        raw_stock = prize.get("stock")
+        try:
+            stock = int(-1 if raw_stock is None or str(raw_stock).strip() == "" else float(raw_stock))
+        except (TypeError, ValueError):
+            return False, f"奖品「{name}」的库存必须是整数"
+        if stock < -1:
+            return False, f"奖品「{name}」的库存不能小于 -1（-1 表示不限）"
+        cleaned.append(
+            (name, icon, weight, stock, 1 if prize.get("is_thanks") else 0, 1 if prize.get("enabled") else 0, i)
+        )
+    with _lottery_db_lock:
+        conn = _lottery_db()
+        conn.execute("DELETE FROM lottery_prizes")
+        conn.executemany(
+            "INSERT INTO lottery_prizes (name, icon, weight, stock, is_thanks, enabled, sort_order) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            cleaned,
+        )
+        conn.commit()
+    return True, f"已保存 {len(cleaned)} 个奖品"
+
+
+def get_lottery_records(limit=100):
+    limit = max(1, min(int(limit or 100), 500))
+    with _lottery_db_lock:
+        conn = _lottery_db()
+        rows = conn.execute("SELECT * FROM lottery_draws ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        total = conn.execute("SELECT COUNT(*) FROM lottery_draws").fetchone()[0]
+        wins = conn.execute("SELECT COUNT(*) FROM lottery_draws WHERE is_win = 1").fetchone()[0]
+    return [dict(row) for row in rows], {"total": total, "wins": wins}
+
+
+def _in_time_window(now_hm, start, end):
+    """HH:MM membership check; supports overnight windows (e.g. 20:00-02:00)."""
+    if start <= end:
+        return start <= now_hm <= end
+    return now_hm >= start or now_hm <= end
+
+
+def _parse_amount(amount):
+    """Extract a float from a free-form amount string ('¥52,000' -> 52000)."""
+    try:
+        return float(re.sub(r"[^\d.]", "", str(amount or "")))
+    except ValueError:
+        return 0.0
+
+
+def _drawable_prizes():
+    return [
+        p for p in get_lottery_prizes(only_enabled=True)
+        if p["weight"] > 0 and p["stock"] != 0
+    ]
+
+
+def lottery_arm(rule, amount, amount_display, salesperson):
+    """Move the lottery into the pending state (wheel about to show)."""
+    global _lottery_status, _lottery_trigger, _lottery_result, _lottery_version
+    with _lottery_lock:
+        _lottery_status = "pending"
+        _lottery_trigger = {
+            "rule_id": rule["id"],
+            "rule_name": rule["name"],
+            "amount": amount,
+            "amount_display": amount_display,
+            "salesperson": salesperson,
+            "triggered_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        _lottery_result = None
+        _lottery_version += 1
+
+
+def evaluate_lottery_trigger(amount_str, salesperson=""):
+    """On a celebration (music play), arm the lottery if a rule matches.
+
+    A rule matches when the deal amount falls inside its amount tier and the
+    current time is inside its time window. The first matching rule wins.
+    """
+    amount = _parse_amount(amount_str)
+    if amount <= 0:
+        return False
+    rules = get_lottery_rules(only_enabled=True)
+    now_hm = datetime.now().strftime("%H:%M")
+    for rule in rules:
+        in_amount = amount >= rule["amount_min"] and (
+            rule["amount_max"] is None or amount <= rule["amount_max"]
+        )
+        if not in_amount:
+            continue
+        if not _in_time_window(now_hm, rule["time_start"], rule["time_end"]):
+            continue
+        if not _drawable_prizes():
+            return False
+        lottery_arm(rule, amount, str(amount_str or "").strip(), str(salesperson or "").strip())
+        return True
+    return False
+
+
+def lottery_cancel(pending_only=True):
+    """Return the lottery to idle. pending_only keeps completed results visible."""
+    global _lottery_status, _lottery_trigger, _lottery_result, _lottery_version
+    with _lottery_lock:
+        if _lottery_status == "idle":
+            return False
+        if pending_only and _lottery_status != "pending":
+            return False
+        _lottery_status = "idle"
+        _lottery_trigger = {}
+        _lottery_result = None
+        _lottery_version += 1
+        return True
+
+
+def get_lottery_state():
+    """Snapshot polled by display pages: status + trigger + result + drawable prizes."""
+    with _lottery_lock:
+        payload = {
+            "status": _lottery_status,
+            "version": _lottery_version,
+            "trigger": _lottery_trigger.copy(),
+            "result": _lottery_result.copy() if _lottery_result else None,
+        }
+    payload["prizes"] = [
+        {k: p[k] for k in ("id", "name", "icon", "weight", "is_thanks")}
+        for p in _drawable_prizes()
+    ]
+    payload["settings"] = get_lottery_settings()
+    return payload
+
+
+def do_lottery_draw():
+    """Pick a prize by weight (server-side), record the draw, complete the state."""
+    global _lottery_status, _lottery_result, _lottery_version
+    with _lottery_lock:
+        if _lottery_status == "completed":
+            return {
+                "status": "ok",
+                "already": True,
+                "trigger": _lottery_trigger.copy(),
+                "result": _lottery_result.copy() if _lottery_result else None,
+            }
+        if _lottery_status != "pending":
+            return {"status": "error", "message": "当前没有进行中的抽奖"}
+        trigger = _lottery_trigger.copy()
+
+    drawable = _drawable_prizes()
+    if drawable:
+        total = sum(p["weight"] for p in drawable)
+        pick = random.uniform(0, total)
+        acc = 0.0
+        prize = drawable[-1]
+        for p in drawable:
+            acc += p["weight"]
+            if pick <= acc:
+                prize = p
+                break
+    else:
+        prize = {"id": None, "name": "谢谢参与", "icon": "💐", "is_thanks": 1, "stock": -1}
+
+    is_win = 0 if prize["is_thanks"] else 1
+    drawn_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with _lottery_db_lock:
+        conn = _lottery_db()
+        if prize["id"] is not None and not prize["is_thanks"] and prize["stock"] > 0:
+            conn.execute("UPDATE lottery_prizes SET stock = stock - 1 WHERE id = ?", (prize["id"],))
+        cursor = conn.execute(
+            "INSERT INTO lottery_draws "
+            "(rule_id, rule_name, salesperson, amount, prize_id, prize_name, prize_icon, is_win, drawn_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                trigger.get("rule_id"),
+                trigger.get("rule_name", ""),
+                trigger.get("salesperson", ""),
+                trigger.get("amount", 0),
+                prize["id"],
+                prize["name"],
+                prize["icon"],
+                is_win,
+                drawn_at,
+            ),
+        )
+        conn.commit()
+        draw_id = cursor.lastrowid
+
+    result = {
+        "draw_id": draw_id,
+        "prize": {
+            "id": prize["id"],
+            "name": prize["name"],
+            "icon": prize["icon"],
+            "is_thanks": prize["is_thanks"],
+        },
+        "drawn_at": drawn_at,
+    }
+    with _lottery_lock:
+        if _lottery_status == "pending":
+            _lottery_status = "completed"
+            _lottery_result = result
+            _lottery_version += 1
+    return {"status": "ok", "trigger": trigger, "result": result}
 
 
 # --- Music caching ---
@@ -363,6 +781,24 @@ class TVWebHandler(SimpleHTTPRequestHandler):
         elif path == "/api/force_page":
             forced_url, version = get_force_state()
             self._serve_json({"url": forced_url, "version": version})
+        elif path == "/api/lottery/state":
+            self._serve_json(get_lottery_state())
+        elif path == "/api/lottery/config":
+            self._serve_json(
+                {
+                    "rules": get_lottery_rules(),
+                    "prizes": get_lottery_prizes(),
+                    "settings": get_lottery_settings(),
+                }
+            )
+        elif path == "/api/lottery/records":
+            query = parse_qs(parsed.query)
+            limit = query.get("limit", ["100"])[0]
+            try:
+                records, stats = get_lottery_records(limit)
+                self._serve_json({"records": records, "stats": stats})
+            except ValueError:
+                self._serve_json({"error": "limit 必须是数字"}, 400)
         elif path == "/api/frpc_status":
             self._serve_json(get_frpc_status())
         elif path.startswith("/cache/"):
@@ -483,6 +919,11 @@ class TVWebHandler(SimpleHTTPRequestHandler):
                     if success:
                         cache_url = f"/cache/{result}"
                         set_music_command("play", cache_url, celebration_data)
+                        # Arm the lottery wheel if amount tier + time window match a rule
+                        lottery_triggered = evaluate_lottery_trigger(
+                            celebration_data.get("amount", ""),
+                            celebration_data.get("salesperson", ""),
+                        )
                         self._serve_json(
                             {
                                 "status": "ok",
@@ -491,6 +932,7 @@ class TVWebHandler(SimpleHTTPRequestHandler):
                                 "music_url": music_url,
                                 "cache_url": cache_url,
                                 "celebration": celebration_data,
+                                "lottery_triggered": lottery_triggered,
                             }
                         )
                     else:
@@ -505,6 +947,8 @@ class TVWebHandler(SimpleHTTPRequestHandler):
 
                 elif action == "stop":
                     set_music_command("stop")
+                    # Stopping the music aborts a pending (not yet drawn) lottery
+                    lottery_cancel(pending_only=True)
                     self._serve_json(
                         {
                             "status": "ok",
@@ -587,6 +1031,52 @@ class TVWebHandler(SimpleHTTPRequestHandler):
                     {"status": "error", "message": "请求体必须是有效的JSON"},
                     400,
                 )
+        elif path.startswith("/api/lottery/"):
+            content_length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(content_length)
+            action = path[len("/api/lottery/"):]
+            try:
+                data = json.loads(body.decode("utf-8")) if body else {}
+            except json.JSONDecodeError:
+                self._serve_json({"status": "error", "message": "请求体必须是有效的JSON"}, 400)
+                return
+            try:
+                if action == "rules":
+                    ok, message = save_lottery_rules(data.get("rules", []))
+                    self._serve_json({"status": "ok" if ok else "error", "message": message}, 200 if ok else 400)
+                elif action == "prizes":
+                    ok, message = save_lottery_prizes(data.get("prizes", []))
+                    self._serve_json({"status": "ok" if ok else "error", "message": message}, 200 if ok else 400)
+                elif action == "settings":
+                    ok, message = save_lottery_settings(data.get("settings", data))
+                    self._serve_json({"status": "ok" if ok else "error", "message": message}, 200 if ok else 400)
+                elif action == "draw":
+                    result = do_lottery_draw()
+                    self._serve_json(result, 200 if result.get("status") == "ok" else 400)
+                elif action == "close":
+                    cancelled = lottery_cancel(pending_only=False)
+                    self._serve_json({"status": "ok", "message": "已结束当前抽奖" if cancelled else "当前没有进行中的抽奖"})
+                elif action == "trigger":
+                    salesperson = str(data.get("salesperson", "")).strip()
+                    amount = str(data.get("amount", "")).strip()
+                    if evaluate_lottery_trigger(amount, salesperson):
+                        trigger = get_lottery_state()["trigger"]
+                        self._serve_json(
+                            {
+                                "status": "ok",
+                                "message": f"已触发抽奖「{trigger.get('rule_name', '')}」，展示页即将弹出转盘",
+                                "trigger": trigger,
+                            }
+                        )
+                    else:
+                        self._serve_json(
+                            {"status": "error", "message": "没有匹配的抽奖规则（金额/时间不符，或没有可用奖品）"},
+                            400,
+                        )
+                else:
+                    self._serve_json({"status": "error", "message": f"未知的抽奖接口: {action}"}, 404)
+            except Exception as e:
+                self._serve_json({"status": "error", "message": f"服务器内部错误: {str(e)}"}, 500)
         else:
             self.send_error(404)
 
@@ -642,6 +1132,12 @@ def _check_config():
     return "ok", f"有效，{count} 个展示链接"
 
 
+def _check_lottery_db():
+    prizes = len(get_lottery_prizes())
+    rules = len(get_lottery_rules())
+    return "ok", f"正常，{rules} 条规则 / {prizes} 个奖品"
+
+
 def _check_frpc_tunnel():
     ok, detail = wait_frpc_ready(timeout=8)
     if ok is True:
@@ -658,6 +1154,7 @@ def startup_self_check(port, with_frpc):
         ("管理页 GET /admin", lambda: _check_http(port, "/admin")),
         ("配置接口 GET /api/config", lambda: _check_http(port, "/api/config")),
         ("配置文件 config.json", _check_config),
+        ("抽奖数据库 lottery.db", _check_lottery_db),
     ]
     if with_frpc and get_frpc_status()["running"]:
         items.append(("frpc 远程隧道", _check_frpc_tunnel))
@@ -691,6 +1188,7 @@ def run_server(host="0.0.0.0", port=DEFAULT_PORT, with_frpc=True):
     signal.signal(signal.SIGTERM, _graceful_exit)
 
     ensure_cache_dir()
+    init_lottery_db()
 
     server = ThreadingHTTPServer((host, port), TVWebHandler)
     print("=" * 50)

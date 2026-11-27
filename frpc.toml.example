@@ -1,0 +1,16 @@
+# frpc 客户端配置模板 - TV Web Server 远程控制隧道
+# 复制为 frpc.toml 并替换为你的真实服务端配置，使用方法: frpc -c frpc.toml
+
+serverAddr = "your-frp-server.example.com"
+serverPort = 7000
+
+[auth]
+method = "token"
+token = "your-frp-auth-token"
+
+[[proxies]]
+name = "tv-music-control"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8788
+remotePort = 39988

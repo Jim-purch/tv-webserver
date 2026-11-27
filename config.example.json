@@ -1,0 +1,13 @@
+{
+  "urls": [
+    "https://example.com/dashboard-1",
+    "https://example.com/dashboard-2"
+  ],
+  "interval": 60,
+  "fullscreen_selectors": [
+    "全屏显示",
+    "全屏",
+    "fullscreen"
+  ],
+  "music_url": "https://example.com/audio/congratulations.mp3"
+}
